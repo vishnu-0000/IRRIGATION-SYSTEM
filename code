@@ -1,0 +1,125 @@
+#include <WiFi.h>
+#include <WebServer.h>
+
+const char* WIFI_SSID = "YOUR_WIFI";
+const char* WIFI_PASS = "YOUR_PASSWORD";
+
+WebServer server(80);
+
+int SOIL_PIN = 34;
+int RELAY_PIN = 26;
+int BUTTON_PIN = 33;
+
+int DRY_ADC = 3600;
+int WET_ADC = 1200;
+int ON_THRESHOLD = 2500;
+int OFF_THRESHOLD = 2000;
+
+bool pumpState = false;
+bool manualOverride = false;
+unsigned long pumpStartTime = 0;
+unsigned long PUMP_MAX_RUN_MS = 180000;
+unsigned long lastPress = 0;
+
+int readSoil() {
+  long sum = 0;
+  for (int i = 0; i < 8; i++) {
+    sum += analogRead(SOIL_PIN);
+    delay(5);
+  }
+  return sum / 8;
+}
+
+int soilPercent(int adc) {
+  int pct = map(adc, WET_ADC, DRY_ADC, 100, 0);
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return pct;
+}
+
+void startPump() {
+  digitalWrite(RELAY_PIN, HIGH);
+  pumpState = true;
+  pumpStartTime = millis();
+}
+
+void stopPump() {
+  digitalWrite(RELAY_PIN, LOW);
+  pumpState = false;
+}
+
+void handleRoot() {
+  int adc = readSoil();
+  int pct = soilPercent(adc);
+  String page = "";
+  page += "<h2>ESP32 Smart Irrigation</h2>";
+  page += "Soil ADC: " + String(adc) + "<br>";
+  page += "Moisture: " + String(pct) + "%<br>";
+  page += "Pump: " + String(pumpState ? "ON" : "OFF") + "<br><br>";
+  page += "<a href='/pump/on'>Pump ON</a><br>";
+  page += "<a href='/pump/off'>Pump OFF</a><br>";
+  server.send(200, "text/html", page);
+}
+
+void handlePumpOn() {
+  manualOverride = true;
+  startPump();
+  server.send(200, "text/plain", "Pump ON");
+}
+
+void handlePumpOff() {
+  manualOverride = false;
+  stopPump();
+  server.send(200, "text/plain", "Pump OFF");
+}
+
+void connectWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  int t = 0;
+  while (WiFi.status() != WL_CONNECTED && t < 30) {
+    delay(500);
+    t++;
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  digitalWrite(RELAY_PIN, LOW);
+  connectWiFi();
+  server.on("/", handleRoot);
+  server.on("/pump/on", handlePumpOn);
+  server.on("/pump/off", handlePumpOff);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+  int adc = readSoil();
+
+  if (digitalRead(BUTTON_PIN) == LOW) {
+    if (millis() - lastPress > 400) {
+      manualOverride = !manualOverride;
+      lastPress = millis();
+      if (!manualOverride) stopPump();
+    }
+  }
+
+  if (!manualOverride) {
+    if (!pumpState && adc >= ON_THRESHOLD) {
+      startPump();
+    }
+    if (pumpState && adc <= OFF_THRESHOLD) {
+      stopPump();
+    }
+  } else {
+    if (pumpState && millis() - pumpStartTime > PUMP_MAX_RUN_MS) {
+      stopPump();
+      manualOverride = false;
+    }
+  }
+
+  delay(200);
+}
